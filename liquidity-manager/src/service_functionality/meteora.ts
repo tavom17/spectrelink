@@ -1,61 +1,63 @@
-import { Transaction, Keypair, PublicKey } from "@solana/web3.js";
+import {PublicKey, TransactionInstruction } from "@solana/web3.js";
 import BN from "bn.js"
 import {
-  CpAmm, SwapMode, derivePositionNftAccount, getCurrentPoint, getTokenProgram,
-  InitializeCustomizeablePoolParams, MAX_SQRT_PRICE, MIN_SQRT_PRICE, PreparePoolCreationParams, unwrapSOLInstruction
+  CpAmm, SwapMode, derivePositionNftAccount,
+  getCurrentPoint, getTokenProgram,unwrapSOLInstruction
 } from "@meteora-ag/cp-amm-sdk";
 import { connection } from "../connection"   //shared — one Connection per service
 
 
 //wrapped SOL mint — fixed address, no package needed
 const NATIVE_MINT = new PublicKey("So11111111111111111111111111111111111111112")
-const TOKEN_PROGRAM_ID = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")
+
+//legacy Token program — WSOL's program; used only to recognize the SDK's own unwrap
+const WSOL_TOKEN_PROGRAM = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")
+const CLOSE_ACCOUNT_INSTRUCTION = 9
+
 const cpAmm = new CpAmm(connection)
 
 
-//move to liquidity manager once all is up and running
-export async function exitPosition(
+//remove all liquidity (+ unwrap WSOL if the SDK doesn't already) — owner signs via /sign
+//token programs come from the pool state, per side: Token-2022 mint + legacy WSOL both work
+export async function buildExitInstructions(
   poolAddress: string,
   positionAddress: string,
   positionNftMint: string,
-  fundingKeypair: { publicKey: string, secretKey: number[] }
-): Promise<{ exitTxSig: string }> {
+  ownerPublicKey: string
+): Promise<TransactionInstruction[]> {
 
-  const fundingWallet = Keypair.fromSecretKey(new Uint8Array(fundingKeypair.secretKey))
-  const poolPubkey = new PublicKey(poolAddress)
-  const positionPubkey = new PublicKey(positionAddress)
-
-  const poolState = await cpAmm.fetchPoolState(poolPubkey)
-  const positionNftAccount = derivePositionNftAccount(new PublicKey(positionNftMint))
+  const owner = new PublicKey(ownerPublicKey)
+  const pool = new PublicKey(poolAddress)
+  const poolState = await cpAmm.fetchPoolState(pool)
   const currentPoint = await getCurrentPoint(connection, poolState.activationType)
 
-  const tx = await cpAmm.removeAllLiquidity({
-    owner: fundingWallet.publicKey,
-    position: positionPubkey,
-    pool: poolPubkey,
-    positionNftAccount,
-    tokenAAmountThreshold: new BN(0),
+  const removeTx = await cpAmm.removeAllLiquidity({
+    owner,
+    position: new PublicKey(positionAddress),
+    pool,
+    positionNftAccount: derivePositionNftAccount(new PublicKey(positionNftMint)),
+    tokenAAmountThreshold: new BN(0),     //no minimums yet — sandwich risk on pools with real volume
     tokenBAmountThreshold: new BN(0),
     tokenAMint: poolState.tokenAMint,
     tokenBMint: poolState.tokenBMint,
     tokenAVault: poolState.tokenAVault,
     tokenBVault: poolState.tokenBVault,
-    tokenAProgram: TOKEN_PROGRAM_ID,
-    tokenBProgram: TOKEN_PROGRAM_ID,
+    tokenAProgram: getTokenProgram(poolState.tokenAFlag),
+    tokenBProgram: getTokenProgram(poolState.tokenBFlag),
     vestings: [],
-    currentPoint
+    currentPoint,
   })
 
-  const txSig = await connection.sendTransaction(tx, [fundingWallet])
-  await connection.confirmTransaction(txSig, "finalized")
+  //the SDK may already unwrap WSOL (close the WSOL account) at the end of its instructions —
+  //adding a second close on an already-closed account fails the whole tx
+  const sdkAlreadyUnwraps = removeTx.instructions.some(ix =>
+    ix.programId.equals(WSOL_TOKEN_PROGRAM) && ix.data[0] === CLOSE_ACCOUNT_INSTRUCTION
+  )
+  if(sdkAlreadyUnwraps)
+    return removeTx.instructions
 
-  //unwrap wSOL back to native SOL
-  const unwrapIx = await unwrapSOLInstruction(fundingWallet.publicKey)
-  const unwrapTx = new Transaction().add(unwrapIx)
-  const unwrapSig = await connection.sendTransaction(unwrapTx, [fundingWallet])
-  await connection.confirmTransaction(unwrapSig, "confirmed")
-
-  return { exitTxSig: txSig }
+  const unwrapIx = await unwrapSOLInstruction(owner)
+  return unwrapIx ? [...removeTx.instructions, unwrapIx] : removeTx.instructions
 }
 
 //fails fast on a wrong pool — before any wallet spends anything

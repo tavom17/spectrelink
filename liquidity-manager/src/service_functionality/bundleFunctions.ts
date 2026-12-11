@@ -242,3 +242,22 @@ export async function executeWalletBuy(user_ID: string, poolAddress: string, wal
 
     return { signature, minimumOut, outputTokenMint, unitsConsumed, unitLimit };
 }
+
+//read as text first — a non-JSON reply becomes a readable error, not "Unexpected token"
+async function readBody(response: Response): Promise<any> {
+    const text = await response.text();
+    try { return JSON.parse(text); } catch { return { error: "NON_JSON_RESPONSE", message: text }; }
+}
+
+export async function getWalletPublicKey(wallet_ID: string): Promise<string> {
+    const params = new URLSearchParams({ wallet_ID });
+    const response = await fetch(`${process.env.WALLET_APP_URL}/internal/listPublicKey?${params}`);
+const body = await readBody(response) as { transaction?: string; error?: string; message?: string };
+    if(!response.ok)
+        throw new Error(`wallet-app /listPublicKey failed (${response.status}) for wallet ${wallet_ID}: ${body.error} ${body.message ?? ""}`);
+
+    const rows = body as { public_key: string }[];
+    if(!Array.isArray(rows) || rows.length === 0)
+        throw new Error(`Wallet ${wallet_ID} not found`);
+    return rows[0].public_key;
+}

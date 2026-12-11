@@ -23,19 +23,22 @@ export async function liquidityForwarder(fastify: FastifyInstance) {
     return reply.status(response.status).send(data)
   })
 
-  fastify.post("/exit", async (request, reply) => {
+    fastify.post("/exit", async (request, reply) => {
     const user_id = request.user.user_id
+    //explicit fields — never spread the client body
+    const { poolAddress, positionAddress, positionNftMint, fundingWalletId } = request.body as {
+        poolAddress: string, positionAddress: string, positionNftMint: string, fundingWalletId: string
+    }
+
     const response = await fetch(`${process.env.LIQUIDITY_APP_URL}/liquidity/exit`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-user-id": user_id
-      },
-      body: JSON.stringify(request.body)
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-user-id": user_id },
+        body: JSON.stringify({ poolAddress, positionAddress, positionNftMint, fundingWalletId }),
     })
-    const data = await response.json()
+
+    const data = await parseResponse(response)
     return reply.status(response.status).send(data)
-  })
+})
 
 
   //POST /api/liquidity/bundleGroups/:groupID/distribute

@@ -9,6 +9,8 @@ export const RESERVE_CONFIG: reserveConfig = {
     tipPerTx: 1_000_000n,
 };
 
+export const EXIT_PRIORITY_MICROLAMPORTS = 100_000;
+
 //20 transfers ≈ 1,220 bytes with compute budget ixs — 18 leaves margin under the 1,232 limit
 export const MAX_TRANSFERS_PER_TX = 18;
 export const DISTRIBUTION_PRIORITY_MICROLAMPORTS = 50_000;
